@@ -10,7 +10,7 @@ import webbrowser
 import time
 import hashlib
 
-from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for
+from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for, Response
 
 import config
 import eh_client
@@ -184,9 +184,73 @@ def download():
     return jsonify({"status": "ok", "queued": len(galleries)})
 
 
+@app.route("/download/resume", methods=["POST"])
+def download_resume():
+    """
+    Re-queue a previously partially-downloaded gallery.
+    Frontend passes {gid, token, title, pages, fav_cat}.
+    Same _download_gallery flow skips files already present on disk,
+    so only missing pages get fetched.
+    """
+    g = request.json or {}
+    try:
+        gid = int(g.get("gid"))
+    except (TypeError, ValueError):
+        return jsonify({"status": "error", "error": "Invalid gid"}), 400
+
+    gallery = {
+        "gid": gid,
+        "token": g.get("token", ""),
+        "title": g.get("title", ""),
+        "pages": int(g.get("pages") or 0),
+        "fav_cat": g.get("fav_cat"),
+    }
+    downloader.queue_gallery(gallery)
+    return jsonify({"status": "ok", "queued": [gid]})
+
+
 @app.route("/download/progress")
 def download_progress():
     return jsonify(downloader.get_progress())
+
+
+@app.route("/download/stream")
+def download_stream():
+    """Server-Sent Events stream of /download progress.
+
+    Sends an initial snapshot, then waits on DownloadProgress.wait_for_change
+    so the client is pushed a fresh JSON snapshot the moment any mutator
+    notifies. Emits an SSE comment frame every 15s as a keep-alive so proxies
+    never drop the idle connection. Closes cleanly when the client disconnects.
+    """
+    def gen():
+        last = downloader.progress.get_version()
+        # Initial snapshot so the page paints on subscribe, not on first event.
+        snapshot = downloader.get_progress()
+        yield "data: " + json.dumps(snapshot) + "\n\n"
+        try:
+            while True:
+                # 15s heartbeat ceiling: if no mutation arrives within that
+                # window, wake with the same version and emit a comment frame.
+                v = downloader.progress.wait_for_change(last, timeout=15.0)
+                if v == last:
+                    yield ": heartbeat\n\n"
+                    continue
+                last = v
+                snapshot = downloader.get_progress()
+                yield "data: " + json.dumps(snapshot) + "\n\n"
+        except GeneratorExit:
+            # Client closed the connection; werkzeug tears the generator down.
+            return
+    return Response(
+        gen(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",  # disable nginx buffering if fronted
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.route("/downloads")

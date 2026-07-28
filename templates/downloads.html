@@ -6,7 +6,7 @@
     <h1>Downloads</h1>
 
     <div id="downloads-container">
-        <div class="empty-state" id="empty-msg">
+        <div class="empty-state">
             <p>No active downloads. Go to <a href="/favorites">Favorites</a> to start downloading.</p>
         </div>
     </div>
@@ -14,49 +14,342 @@
 {% endblock %}
 
 {% block scripts %}
-function updateProgress() {
-fetch('/download/progress')
-.then(r => r.json())
-.then(data => {
-const container = document.getElementById('downloads-container');
-const emptyMsg = document.getElementById('empty-msg');
+(function () {
+    // ----- Persistent DOM keyed by gid to enable smooth reordering -----
+    const cardEls = new Map();           // gid (string) -> element
+    const cardRefs = new WeakMap();      // element -> inner refs
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const entries = Object.entries(data.galleries || {});
-if (entries.length === 0) {
-emptyMsg.style.display = 'block';
-return;
-}
-emptyMsg.style.display = 'none';
+    // ----- Helpers -----
+    function emptyStateHtml() {
+        return '<div class="empty-state"><p>No active downloads. Go to <a href="/favorites">Favorites</a> to start downloading.</p></div>';
+    }
 
-let html = '';
-entries.forEach(([gid, info]) => {
-const pct = info.total > 0 ? Math.round((info.done / info.total) * 100) : 0;
-const isActive = data.active == gid;
-const statusClass = info.status === 'done' ? 'status-done'
-: info.status.startsWith('error') ? 'status-error'
-: isActive ? 'status-active' : 'status-queued';
+    // Sort rank: lower = higher on screen.
+    // downloading (preparing/downloading/active)  >  queued  >  error  >  done-pending  >  done
+    // Note: activeGid == gid is the worker running; it pins the entry to the top
+    // regardless of status, so a still-active gallery never silently slips down.
+    function sortRank(info, activeGid, gid) {
+        const st = String(info.status || '');
+        if (st === 'preparing' || st === 'downloading' || activeGid == gid) return 0;
+        if (st === 'queued') return 1;
+        if (st.startsWith('error')) return 2;
+        if (st === 'done-pending') return 3;
+        if (st === 'done') return 4;
+        return 1;
+    }
 
-html += `
-<div class="download-item ${statusClass}">
-    <div class="download-header">
-        <span class="download-title">${info.title || 'Gallery ' + gid}</span>
-        <span class="download-status">${info.status}</span>
-    </div>
-    <div class="progress-bar-container">
-        <div class="progress-bar" style="width: ${pct}%"></div>
-    </div>
-    <div class="download-detail">
-        ${info.done}/${info.total} pages
-        ${info.failed > 0 ? '(' + info.failed + ' failed)' : ''}
-        — ${pct}%
-    </div>
-</div>`;
-});
-container.innerHTML = html + emptyMsg.outerHTML;
-})
-.catch(() => {});
-}
+    function statusClassFor(info, activeGid, gid) {
+        const st = String(info.status || '');
+        const pending = info.pending != null ? info.pending : Math.max(0, (info.total || 0) - (info.done || 0));
+        if (st === 'done' && pending > 0) return 'status-done-pending';
+        if (st === 'done') return 'status-done';
+        if (st.startsWith('error')) return 'status-error';
+        if (st === 'preparing' || st === 'downloading' || activeGid == gid) return 'status-active';
+        return 'status-queued';
+    }
 
-updateProgress();
-setInterval(updateProgress, 2000);
+    function buildCard(gid) {
+        const el = document.createElement('div');
+        el.className = 'download-item';
+        el.dataset.gid = String(gid);
+        el.innerHTML =
+            '<div class="download-header">' +
+                '<span class="download-title"></span>' +
+                '<span class="download-status"></span>' +
+            '</div>' +
+            '<div class="progress-bar-container"><div class="progress-bar"></div></div>' +
+            '<div class="download-detail"></div>' +
+            '<div class="download-actions" style="display:none;">' +
+                '<button class="btn btn-danger btn-sm" type="button">Download remaining pages</button>' +
+            '</div>';
+        const r = {
+            titleEl: el.querySelector('.download-title'),
+            statusEl: el.querySelector('.download-status'),
+            barEl: el.querySelector('.progress-bar'),
+            detailEl: el.querySelector('.download-detail'),
+            actionsEl: el.querySelector('.download-actions'),
+            btn: el.querySelector('.download-actions button'),
+        };
+        r.btn.addEventListener('click', function () { resumeDownload(gid, r.btn); });
+        cardRefs.set(el, r);
+        return el;
+    }
+
+    function patchCard(el, info, activeGid) {
+        const r = cardRefs.get(el);
+        const total = info.total || 0;
+        const done = info.done || 0;
+        const pending = info.pending != null ? info.pending : Math.max(0, total - done);
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        const st = String(info.status || '');
+        const className = 'download-item ' + statusClassFor(info, activeGid, el.dataset.gid);
+        if (el.className !== className) el.className = className;
+
+        const titleText = info.title && info.title.length ? info.title : ('Gallery ' + el.dataset.gid);
+        if (r.titleEl.textContent !== titleText) r.titleEl.textContent = titleText;
+
+        const statusLabel = st === 'done' ? 'DONE' : st;
+        if (r.statusEl.textContent !== statusLabel) r.statusEl.textContent = statusLabel;
+
+        const widthStr = pct + '%';
+        if (r.barEl.style.width !== widthStr) r.barEl.style.width = widthStr;
+
+        let detail = done + '/' + total + ' pages';
+        if ((info.failed || 0) > 0) detail += ' (' + info.failed + ' failed)';
+        if (pending > 0) detail += ' \u2014 ' + pending + ' remaining';
+        if (r.detailEl.textContent !== detail) r.detailEl.textContent = detail;
+
+        const needsResume = st === 'done' && pending > 0;
+        const wantDisplay = needsResume ? 'flex' : 'none';
+        if (r.actionsEl.style.display !== wantDisplay) r.actionsEl.style.display = wantDisplay;
+        if (needsResume) {
+            r.btn.disabled = false;
+            if (r.btn.textContent !== 'Download remaining pages') r.btn.textContent = 'Download remaining pages';
+        }
+    }
+
+    // Initial pre-animation state for newly inserted cards (PLAY happens later).
+    function prependEnter(el) {
+        if (reducedMotion) return;
+        el.style.transition = 'none';
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(10px)';
+    }
+
+    function playEnter(el) {
+        if (reducedMotion) {
+            el.style.opacity = '';
+            el.style.transform = '';
+            return;
+        }
+        el.style.transition = 'opacity 320ms ease, transform 380ms cubic-bezier(.2,.8,.2,1)';
+        el.style.opacity = '1';
+        el.style.transform = 'translateY(0)';
+    }
+
+    function playFlip(el, first, last) {
+        if (reducedMotion) {
+            el.style.transition = 'none';
+            el.style.transform = '';
+            return;
+        }
+        const dx = first.left - last.left;
+        const dy = first.top - last.top;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        // INVERT: jump back to old position without animating.
+        el.style.transition = 'none';
+        el.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+        // PLAY: animate to neutral on next frame.
+        requestAnimationFrame(function () {
+            el.style.transition = 'transform 420ms cubic-bezier(.2,.8,.2,1)';
+            el.style.transform = 'translate(0,0)';
+        });
+    }
+
+    // Deferred cleanup: keep cardEls entry until the collapse animation finishes so a
+    // re-add inside the 280ms window reuses the same DOM node instead of producing two
+    // cards with the same data-gid.
+    function collapseAndRemove(el, gid) {
+        const finish = function () {
+            el.remove();
+            if (gid !== undefined && (!cardEls.has(gid) || cardEls.get(gid) === el)) {
+                cardEls.delete(gid);
+            }
+        };
+        if (reducedMotion) { finish(); return; }
+        const h = el.offsetHeight;
+        el.style.transition = 'opacity 220ms ease, transform 220ms ease, max-height 260ms ease, padding 260ms ease, margin 260ms ease';
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-6px) scale(0.98)';
+        el.style.maxHeight = h + 'px';
+        el.style.overflow = 'hidden';
+        el._removing = true;
+        requestAnimationFrame(function () {
+            el.style.maxHeight = '0px';
+            el.style.paddingTop = '0px';
+            el.style.paddingBottom = '0px';
+            el.style.marginBottom = '0px';
+        });
+        setTimeout(finish, 280);
+    }
+
+    // ----- Snapshot reconciliation (sort + FLIP) -----
+    function applyUpdate(data) {
+        const container = document.getElementById('downloads-container');
+        const info = data || {};
+        const entries = Object.entries(info.galleries || {});
+
+        if (entries.length === 0) {
+            const wasEmpty = cardEls.size === 0;
+            if (wasEmpty) {
+                if (!container.querySelector('.empty-state')) container.innerHTML = emptyStateHtml();
+                return;
+            }
+            // Fade out all existing cards, then restore empty state.
+            cardEls.forEach(function (el) {
+                el.style.transition = reducedMotion
+                    ? 'none'
+                    : 'opacity 260ms ease, transform 260ms ease';
+                el.style.opacity = '0';
+                el.style.transform = 'translateY(-8px)';
+            });
+            setTimeout(function () {
+                cardEls.forEach(function (el) { el.remove(); });
+                cardEls.clear();
+                container.innerHTML = emptyStateHtml();
+            }, reducedMotion ? 0 : 280);
+            return;
+        }
+
+        // Drop the initial empty-state node if it's still there.
+        const stale = container.querySelector('.empty-state');
+        if (stale) stale.remove();
+
+        // Sort entries by rank (stable: keep server order on ties).
+        entries.sort(function (a, b) {
+            return sortRank(a[1], info.active, a[0]) - sortRank(b[1], info.active, b[0]);
+        });
+
+        // FIRST: capture rects before reordering.
+        const firstRects = new Map();
+        cardEls.forEach(function (el, gid) {
+            firstRects.set(gid, el.getBoundingClientRect());
+        });
+
+        // Reconcile DOM: rebuild order using a fragment.
+        const seen = new Set();
+        const frag = document.createDocumentFragment();
+        entries.forEach(function (entry) {
+            const gid = entry[0];
+            const data = entry[1];
+            seen.add(gid);
+            let el = cardEls.get(gid);
+            if (el && el._removing) {
+                el._removing = false;
+                el.style.transition = 'opacity 220ms ease, transform 220ms ease, max-height 260ms ease, padding 260ms ease, margin 260ms ease';
+                el.style.opacity = '1';
+                el.style.transform = 'translateY(0)';
+                el.style.maxHeight = '';
+                el.style.paddingTop = '';
+                el.style.paddingBottom = '';
+                el.style.marginBottom = '';
+                el.style.overflow = '';
+            } else if (!el) {
+                el = buildCard(gid);
+                cardEls.set(gid, el);
+                prependEnter(el);
+            }
+            patchCard(el, data, info.active);
+            frag.appendChild(el);
+        });
+        container.appendChild(frag);
+
+        // Remove cards that disappeared from progress.
+        const toRemove = [];
+        cardEls.forEach(function (el, gid) {
+            if (!seen.has(gid)) toRemove.push([gid, el]);
+        });
+        toRemove.forEach(function (pair) {
+            pair[1]._removing = true;
+            collapseAndRemove(pair[1], pair[0]);
+        });
+
+        // LAST + PLAY: animate to new positions.
+        requestAnimationFrame(function () {
+            cardEls.forEach(function (el, gid) {
+                const first = firstRects.get(gid);
+                if (!first) {
+                    playEnter(el);
+                    return;
+                }
+                const last = el.getBoundingClientRect();
+                playFlip(el, first, last);
+            });
+        });
+    }
+
+    // Only fetches; never mutates DOM. Used for first paint + resume lookup + fallback.
+    function fetchProgress() {
+        return fetch('/download/progress').then(function (r) { return r.json(); });
+    }
+
+    function resumeDownload(gid, btn) {
+        const card = cardEls.get(String(gid));
+        if (!card) return;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Queued\u2026';
+        }
+        const titleEl = card.querySelector('.download-title');
+        const title = titleEl ? titleEl.textContent : ('Gallery ' + gid);
+        fetchProgress().then(function (data) {
+            const info = (data.galleries || {})[String(gid)];
+            if (!info) { resetBtn(); return; }
+            const payload = {
+                gid: parseInt(gid, 10),
+                title: info.title || title,
+                pages: info.total || 0,
+            };
+            if (info.token) payload.token = info.token;
+            if (info.fav_cat !== undefined && info.fav_cat !== null) payload.fav_cat = info.fav_cat;
+            fetch('/download/resume', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            }).then(function () { /* server will push snapshot via SSE */ });
+        }).catch(resetBtn);
+
+        function resetBtn() {
+            if (btn) { btn.disabled = false; btn.textContent = 'Download remaining pages'; }
+        }
+    }
+
+    // ----- Transport: SSE-driven push, polling fallback -----
+    let streamEs = null;
+    let fallbackTimer = null;
+
+    function stopFallback() {
+        if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+    }
+
+    function startFallback() {
+        if (fallbackTimer) return;
+        // Slower fallback cadence (5s) than the legacy 2s so it's clearly a degraded UX.
+        fetchProgress().then(applyUpdate).catch(function () {});
+        fallbackTimer = setInterval(function () {
+            fetchProgress().then(applyUpdate).catch(function () {});
+        }, 5000);
+    }
+
+    function connectStream() {
+        if (typeof EventSource === 'undefined') { startFallback(); return; }
+        try {
+            const es = new EventSource('/download/stream');
+            streamEs = es;
+            es.onopen = function () { stopFallback(); };
+            es.onmessage = function (ev) {
+                try { applyUpdate(JSON.parse(ev.data)); } catch (err) { /* ignore bad frame */ }
+            };
+            es.onerror = function () {
+                // Do NOT close the EventSource — the browser auto-reconnects
+                // and onopen will stop the fallback bridge once the stream
+                // is healthy again. Closing would permanently kill SSE.
+                if (streamEs === es) startFallback();
+            };
+        } catch (err) {
+            startFallback();
+        }
+    }
+
+    // First paint via a single /download/progress request so the page is not
+    // blank while SSE negotiates. Subsequent updates come from the stream.
+    fetchProgress().then(applyUpdate).catch(function () {});
+    connectStream();
+    // On unload, close the stream cleanly so the server thread stops spinning.
+    window.addEventListener('beforeunload', function () {
+        if (streamEs) { streamEs.close(); streamEs = null; }
+        stopFallback();
+    });
+})();
 {% endblock %}

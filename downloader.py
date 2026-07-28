@@ -26,10 +26,38 @@ class DownloadProgress:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._galleries = {}  # gid -> {status, title, total, done, failed}
+        # Condition so subscribers can wait for state changes without polling.
+        self._cond = threading.Condition(self._lock)
+        # Monotonic counter; bumped once per logical mutation. Subscribers
+        # diff this on each wake to know whether to push a new snapshot.
+        self._version = 0
+        self._galleries = {}  # gid -> {status, title, total, done, failed, ...}
         self._active_gid = None
         self._queue = []  # list of gallery dicts to download
 
+    # ----- internal -----
+    def _notify(self):
+        # MUST be called while holding self._lock.
+        self._version += 1
+        self._cond.notify_all()
+
+    # ----- subscribers -----
+    def get_version(self):
+        with self._lock:
+            return self._version
+
+    def wait_for_change(self, last_version, timeout):
+        """Block until _version != last_version OR timeout. Returns new version.
+
+        Caller should then call get_status() to read the snapshot.
+        """
+        with self._lock:
+            if self._version != last_version:
+                return self._version
+            self._cond.wait(timeout=timeout)
+            return self._version
+
+    # ----- mutators -----
     def add_to_queue(self, gallery):
         with self._lock:
             gid = gallery["gid"]
@@ -38,53 +66,96 @@ class DownloadProgress:
             if gid == self._active_gid:
                 return
             self._queue.append(gallery)
-            self._galleries[gid] = {
-                "status": "queued",
-                "title": gallery["title"],
-                "total": gallery.get("pages", 0),
-                "done": 0,
-                "failed": 0,
-            }
+            # Preserve existing progress on resume; only insert if new.
+            if gid not in self._galleries:
+                total = gallery.get("pages", 0)
+                self._galleries[gid] = {
+                    "status": "queued",
+                    "title": gallery.get("title", ""),
+                    "total": total,
+                    "done": 0,
+                    "failed": 0,
+                    "pending": total,
+                    "dl_dir": "",
+                    "token": gallery.get("token", ""),
+                    "fav_cat": gallery.get("fav_cat"),
+                }
+            else:
+                # Refresh bookkeeping the worker cares about without nuking counters.
+                info = self._galleries[gid]
+                info["token"] = gallery.get("token", info.get("token", ""))
+                if "fav_cat" in gallery:
+                    info["fav_cat"] = gallery["fav_cat"]
+                info["status"] = "queued"
+            self._notify()
 
     def get_next(self):
         with self._lock:
             if self._queue:
                 gallery = self._queue.pop(0)
                 self._active_gid = gallery["gid"]
+                self._notify()
                 return gallery
             self._active_gid = None
+            # Notify so SSE clients drop the stale `active` when the queue
+            # drains with no follow-up set_status from a completed gallery.
+            self._notify()
             return None
 
     def set_status(self, gid, status, total=None, dl_dir=None):
         with self._lock:
             if gid not in self._galleries:
-                self._galleries[gid] = {"status": status, "title": "", "total": 0, "done": 0, "failed": 0, "dl_dir": ""}
+                self._galleries[gid] = {
+                    "status": status,
+                    "title": "",
+                    "total": 0,
+                    "done": 0,
+                    "failed": 0,
+                    "pending": 0,
+                    "dl_dir": "",
+                }
             self._galleries[gid]["status"] = status
             if total is not None:
                 self._galleries[gid]["total"] = total
+                self._galleries[gid]["pending"] = max(0, total - self._galleries[gid]["done"])
             if dl_dir is not None:
                 self._galleries[gid]["dl_dir"] = dl_dir
+            self._notify()
 
     def page_done(self, gid):
         with self._lock:
             if gid in self._galleries:
                 self._galleries[gid]["done"] += 1
+                self._galleries[gid]["pending"] = max(
+                    0,
+                    self._galleries[gid]["total"] - self._galleries[gid]["done"],
+                )
+                self._notify()
 
     def page_failed(self, gid):
         with self._lock:
             if gid in self._galleries:
                 self._galleries[gid]["failed"] += 1
+                self._galleries[gid]["pending"] = max(
+                    0,
+                    self._galleries[gid]["total"] - self._galleries[gid]["done"],
+                )
+                self._notify()
 
     def get_status(self):
+        # Deep-copy inner info dicts so concurrent mutators cannot tear the
+        # snapshot while the SSE generator serializes JSON.
         with self._lock:
             return {
                 "active": self._active_gid,
                 "queue": [g["gid"] for g in self._queue],
-                "galleries": dict(self._galleries),
+                "galleries": {gid: dict(info) for gid, info in self._galleries.items()},
             }
 
     def clear_finished(self):
         with self._lock:
+            # Only clear entries marked "done" (fully finished) or errored.
+            # Keep "done-pending" so user can see remaining pages + resume button.
             to_remove = [gid for gid, info in self._galleries.items()
                          if info["status"] in ("done", "error")]
             for gid in to_remove:
@@ -131,10 +202,24 @@ def _queue_worker():
         try:
             progress.set_status(gid, "preparing")
             _download_gallery(gid, token, title, fav_cat)
-            config.mark_downloaded(gid)
-            progress.set_status(gid, "done")
         except Exception as e:
             progress.set_status(gid, f"error: {e}")
+            return
+
+        # Read final counters under the lock to avoid races
+        with progress._lock:
+            snapshot = dict(progress._galleries.get(gid, {}))
+        total = snapshot.get("total", 0)
+        done = snapshot.get("done", 0)
+
+        if total <= 0 or done < total:
+            # Some pages still missing. Mark as done-pending so UI can show
+            # the red resume button. Do NOT mark gid as downloaded yet
+            # (favorites/Home keep showing it as not-downloaded).
+            progress.set_status(gid, "done-pending")
+        else:
+            config.mark_downloaded(gid)
+            progress.set_status(gid, "done")
 
 
 def _download_gallery(gid, token, title, fav_cat=None):

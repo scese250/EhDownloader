@@ -615,6 +615,29 @@ a:hover {
     border-left: 3px solid var(--text-muted);
 }
 
+.download-item.status-done-pending {
+    border-left: 3px solid var(--danger);
+}
+
+.download-item.status-done-pending .download-status {
+    color: var(--danger);
+}
+
+.download-item.status-done-pending .progress-bar {
+    background: linear-gradient(90deg, var(--danger), #ff8a8a);
+}
+
+.download-actions {
+    margin-top: 10px;
+    display: flex;
+    gap: 8px;
+}
+
+.btn-sm {
+    padding: 6px 12px;
+    font-size: 12px;
+}
+
 .download-header {
     display: flex;
     justify-content: space-between;
@@ -668,6 +691,19 @@ a:hover {
 .download-detail {
     font-size: 12px;
     color: var(--text-muted);
+}
+
+/* FLIP-friendly: cards must not lose transform during reorder. */
+.download-item {
+    will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .download-item,
+    .download-actions button,
+    .progress-bar {
+        transition: none !important;
+    }
 }
 
 /* --- Error card --- */
@@ -776,6 +812,7 @@ a:hover {
 ::-webkit-scrollbar {
     width: 8px;
 }
+
 
 ::-webkit-scrollbar-track {
     background: var(--bg-primary);
