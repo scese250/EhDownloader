@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block title %}Favorites{% endblock %}
+
+{% block content %}
+<div class="favorites-page">
+    <!-- Category selector -->
+    <div class="controls-bar">
+        <div class="category-selector">
+            <label>Category:</label>
+            <select id="fav-cat" onchange="changeCategory()">
+                <option value="-1" {% if current_cat==-1 %}selected{% endif %}>All Favorites</option>
+                {% for cat in categories %}
+                <option value="{{ cat.index }}" {% if current_cat==cat.index %}selected{% endif %}>
+                    {{ cat.name }} ({{ cat.count }})
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="controls-actions">
+            <button class="btn btn-primary" onclick="downloadSelected()" id="btn-download" disabled>
+                ⬇️ Download Selected (<span id="selected-count">0</span>)
+            </button>
+            <button class="btn btn-ghost" onclick="selectAll()">Select All</button>
+            <button class="btn btn-ghost" onclick="deselectAll()">Deselect All</button>
+        </div>
+    </div>
+
+    <!-- Gallery grid -->
+    <div class="gallery-grid" id="gallery-grid">
+        {% for g in galleries %}
+        <div class="gallery-card {% if g.is_downloaded %}downloaded{% endif %}" data-gid="{{ g.gid }}"
+            data-token="{{ g.token }}" data-title="{{ g.title }}" data-pages="{{ g.pages }}"
+            data-favcat="{{ current_cat }}" onclick="toggleSelect(this)">
+            <div class="gallery-thumb">
+                {% if g.thumb %}
+                <img src="/thumb/{{ g.thumb }}" alt="" loading="lazy">
+                {% else %}
+                <div class="thumb-placeholder"></div>
+                {% endif %}
+                {% if g.is_downloaded %}
+                <div class="downloaded-badge">✓ Downloaded</div>
+                {% endif %}
+                <div class="select-check" style="display:none;">✓</div>
+            </div>
+            <div class="gallery-info">
+                <div class="gallery-title" title="{{ g.title }}">{{ g.title }}</div>
+                {% if g.pages %}
+                <div class="gallery-meta">{{ g.pages }} pages</div>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if not galleries %}
+    <div class="empty-state">
+        <p>No galleries found in this category.</p>
+    </div>
+    {% endif %}
+
+    <!-- Pagination -->
+    <div class="pagination">
+        {% if prev_token %}
+        <a href="/favorites?favcat={{ current_cat }}&prev={{ prev_token }}" class="btn btn-secondary">
+            ← Previous
+        </a>
+        {% endif %}
+        {% if next_token %}
+        <a href="/favorites?favcat={{ current_cat }}&next={{ next_token }}" class="btn btn-secondary">
+            Next →
+        </a>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+const selected = new Set();
+
+function toggleSelect(card) {
+const gid = card.dataset.gid;
+const check = card.querySelector('.select-check');
+if (selected.has(gid)) {
+selected.delete(gid);
+card.classList.remove('selected');
+check.style.display = 'none';
+} else {
+selected.add(gid);
+card.classList.add('selected');
+check.style.display = 'flex';
+}
+updateSelectedCount();
+}
+
+function selectAll() {
+document.querySelectorAll('.gallery-card:not(.downloaded)').forEach(card => {
+const gid = card.dataset.gid;
+if (!selected.has(gid)) {
+selected.add(gid);
+card.classList.add('selected');
+card.querySelector('.select-check').style.display = 'flex';
+}
+});
+updateSelectedCount();
+}
+
+function deselectAll() {
+selected.clear();
+document.querySelectorAll('.gallery-card').forEach(card => {
+card.classList.remove('selected');
+card.querySelector('.select-check').style.display = 'none';
+});
+updateSelectedCount();
+}
+
+function updateSelectedCount() {
+const count = selected.size;
+document.getElementById('selected-count').textContent = count;
+document.getElementById('btn-download').disabled = count === 0;
+}
+
+function downloadSelected() {
+const galleries = [];
+selected.forEach(gid => {
+const card = document.querySelector(`[data-gid="${gid}"]`);
+if (card) {
+galleries.push({
+gid: parseInt(gid),
+token: card.dataset.token,
+title: card.dataset.title,
+pages: parseInt(card.dataset.pages) || 0,
+fav_cat: parseInt(card.dataset.favcat),
+});
+}
+});
+
+fetch('/download', {
+method: 'POST',
+headers: {'Content-Type': 'application/json'},
+body: JSON.stringify({galleries: galleries}),
+}).then(r => r.json()).then(data => {
+window.location.href = '/downloads';
+});
+}
+
+function changeCategory() {
+const cat = document.getElementById('fav-cat').value;
+window.location.href = '/favorites?favcat=' + cat;
+}
+{% endblock %}

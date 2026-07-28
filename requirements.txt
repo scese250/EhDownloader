@@ -1,0 +1,5 @@
+curl_cffi>=0.14
+beautifulsoup4>=4.12
+lxml>=5.0
+flask>=3.0
+Pillow>=10.0

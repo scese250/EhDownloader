@@ -1,0 +1,69 @@
+# ───────────────────────────────────────────────
+# EhDownloader — GitHub-ready .gitignore
+# ───────────────────────────────────────────────
+
+# ── Python / venv ──────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.ENV/
+
+# ── IDE / editor ───────────────────────────────
+.freebuff/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ── Runtime / app caches ───────────────────────
+cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# ── User downloads (output, not source) ────────
+Downloads/
+
+# ── OS junk ─────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# ── Logs ────────────────────────────────────────
+*.log
+logs/
+log/
+
+# ── Env / secrets (NEVER commit) ───────────────
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# ── Data folder: keep structure, ignore user secrets & runtime state ─
+# data/cookies.json contains EHentai session cookies — DO NOT PUSH
+# data/state.json      runtime app state
+# data/settings.json   user-specific settings
+# data/debug_*.html    debug dumps (large)
+data/cookies.json
+data/state.json
+data/settings.json
+data/debug_*.html
+
+# Keep the data/ folder tracked via a placeholder
+# (delete this comment block if you prefer to also ignore the whole folder:)
+!data/.gitkeep

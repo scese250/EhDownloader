@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}EhViewer{% endblock %} — Windows Port</title>
+    <link rel="stylesheet" href="/static/style.css">
+    {% block head %}{% endblock %}
+</head>
+
+<body>
+    <nav class="navbar">
+        <div class="nav-brand">
+            <span class="brand-icon">📚</span>
+            <span class="brand-text">EhViewer</span>
+        </div>
+        <div class="nav-links">
+            <a href="/" class="nav-link">Home</a>
+            <a href="/favorites" class="nav-link">Favorites</a>
+            <a href="/downloads" class="nav-link">Downloads</a>
+            <a href="/settings" class="nav-link">Settings</a>
+        </div>
+        <div class="nav-status" id="login-status-nav">
+            {% if logged_in is defined and logged_in %}
+            <span class="status-badge status-online">Logged In</span>
+            {% else %}
+            <span class="status-badge status-offline">Not Logged In</span>
+            {% endif %}
+        </div>
+    </nav>
+
+    <main class="container">
+        {% block content %}{% endblock %}
+    </main>
+
+    <script>
+        {% block scripts %} {% endblock %}
+    </script>
+</body>
+
+</html>

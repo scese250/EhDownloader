@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Downloads{% endblock %}
+
+{% block content %}
+<div class="downloads-page">
+    <h1>Downloads</h1>
+
+    <div id="downloads-container">
+        <div class="empty-state" id="empty-msg">
+            <p>No active downloads. Go to <a href="/favorites">Favorites</a> to start downloading.</p>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+function updateProgress() {
+fetch('/download/progress')
+.then(r => r.json())
+.then(data => {
+const container = document.getElementById('downloads-container');
+const emptyMsg = document.getElementById('empty-msg');
+
+const entries = Object.entries(data.galleries || {});
+if (entries.length === 0) {
+emptyMsg.style.display = 'block';
+return;
+}
+emptyMsg.style.display = 'none';
+
+let html = '';
+entries.forEach(([gid, info]) => {
+const pct = info.total > 0 ? Math.round((info.done / info.total) * 100) : 0;
+const isActive = data.active == gid;
+const statusClass = info.status === 'done' ? 'status-done'
+: info.status.startsWith('error') ? 'status-error'
+: isActive ? 'status-active' : 'status-queued';
+
+html += `
+<div class="download-item ${statusClass}">
+    <div class="download-header">
+        <span class="download-title">${info.title || 'Gallery ' + gid}</span>
+        <span class="download-status">${info.status}</span>
+    </div>
+    <div class="progress-bar-container">
+        <div class="progress-bar" style="width: ${pct}%"></div>
+    </div>
+    <div class="download-detail">
+        ${info.done}/${info.total} pages
+        ${info.failed > 0 ? '(' + info.failed + ' failed)' : ''}
+        — ${pct}%
+    </div>
+</div>`;
+});
+container.innerHTML = html + emptyMsg.outerHTML;
+})
+.catch(() => {});
+}
+
+updateProgress();
+setInterval(updateProgress, 2000);
+{% endblock %}

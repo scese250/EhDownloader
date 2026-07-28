@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+
+{% block content %}
+<div class="container" style="max-width: 800px;">
+    <h1 style="font-size: 24px; font-weight: 700; margin-bottom: 24px;">⚙ Settings</h1>
+
+    <form id="settings-form" onsubmit="return saveSettings(event)">
+
+        <!-- Download Settings -->
+        <div class="card">
+            <h2>Download</h2>
+            <div class="setting-row">
+                <label for="parallel_pages">Parallel page downloads</label>
+                <input type="number" id="parallel_pages" name="parallel_pages" value="{{ settings.parallel_pages }}"
+                    min="1" max="8" class="setting-input">
+                <span class="setting-hint">Pages downloaded simultaneously per manga (1-8)</span>
+            </div>
+            <div class="setting-row">
+                <label for="download_delay_ms">Delay between pages (ms)</label>
+                <input type="number" id="download_delay_ms" name="download_delay_ms"
+                    value="{{ settings.download_delay_ms }}" min="0" max="5000" class="setting-input">
+                <span class="setting-hint">Wait time before each page request</span>
+            </div>
+            <div class="setting-row">
+                <label for="default_download_dir">Default download folder</label>
+                <input type="text" id="default_download_dir" name="default_download_dir"
+                    value="{{ settings.default_download_dir }}" class="setting-input wide"
+                    placeholder="Leave empty for Downloads/">
+                <span class="setting-hint">Absolute path or subfolder name inside Downloads/</span>
+            </div>
+        </div>
+
+        <!-- Category → Folder Mapping -->
+        <div class="card">
+            <h2>Category Folders</h2>
+            <p class="setting-desc">Assign a download folder for each favorite category. Leave empty to use default.</p>
+            <div class="category-mappings">
+                {% for cat in categories %}
+                <div class="setting-row category-row">
+                    <label>{{ cat.name }} <span class="cat-count">({{ cat.count }})</span></label>
+                    <input type="text" name="cat_folder_{{ cat.index }}"
+                        value="{{ cat_folders.get(cat.index|string, '') }}" class="setting-input wide"
+                        placeholder="Default">
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <!-- Site Selection -->
+        <div class="card">
+            <h2>Site</h2>
+            <div class="site-toggle">
+                <button type="button" class="btn {% if site == 0 %}btn-primary{% else %}btn-ghost{% endif %}"
+                    onclick="setSite(0)">E-Hentai</button>
+                <button type="button" class="btn {% if site == 1 %}btn-primary{% else %}btn-ghost{% endif %}"
+                    onclick="setSite(1)" {% if not exh_access %}disabled title="No ExHentai access" {% endif %}>
+                    ExHentai</button>
+            </div>
+        </div>
+
+        <!-- Cookies -->
+        <div class="card">
+            <h2>Cookies</h2>
+            <div class="cookie-import">
+                <label for="cookie-json">Paste cookies from <strong>Cookie Editor</strong> (JSON):</label>
+                <textarea id="cookie-json" rows="4"
+                    placeholder='[{"domain":".exhentai.org","name":"igneous","value":"..."},...]'></textarea>
+                <div class="button-group">
+                    <button type="button" class="btn btn-secondary" onclick="importCookies()">📥 Import Cookies</button>
+                    <button type="button" class="btn btn-danger" onclick="doLogout()">🚪 Logout</button>
+                </div>
+                <span class="import-result" id="import-result"></span>
+            </div>
+        </div>
+
+        <!-- Save -->
+        <div class="save-bar">
+            <button type="submit" class="btn btn-primary btn-large" id="btn-save">💾 Save Settings</button>
+            <span class="save-result" id="save-result"></span>
+        </div>
+    </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+function saveSettings(e) {
+e.preventDefault();
+const form = document.getElementById('settings-form');
+const data = {
+parallel_pages: parseInt(document.getElementById('parallel_pages').value) || 4,
+download_delay_ms: parseInt(document.getElementById('download_delay_ms').value) || 100,
+default_download_dir: document.getElementById('default_download_dir').value.trim(),
+category_folders: {}
+};
+
+// Collect category folder inputs
+form.querySelectorAll('input[name^="cat_folder_"]').forEach(input => {
+const idx = input.name.replace('cat_folder_', '');
+const val = input.value.trim();
+if (val) data.category_folders[idx] = val;
+});
+
+fetch('/settings/save', {
+method: 'POST',
+headers: {'Content-Type': 'application/json'},
+body: JSON.stringify(data)
+}).then(r => r.json()).then(resp => {
+const el = document.getElementById('save-result');
+if (resp.status === 'ok') {
+el.textContent = '✓ Saved';
+el.className = 'save-result success';
+} else {
+el.textContent = '✗ Error';
+el.className = 'save-result error';
+}
+setTimeout(() => { el.textContent = ''; }, 3000);
+});
+return false;
+}
+
+function setSite(site) {
+fetch('/set_site', {
+method: 'POST',
+headers: {'Content-Type': 'application/json'},
+body: JSON.stringify({site: site})
+}).then(() => location.reload());
+}
+
+function importCookies() {
+const json = document.getElementById('cookie-json').value.trim();
+const result = document.getElementById('import-result');
+if (!json) { result.textContent = '✗ Paste JSON first'; result.className = 'import-result error'; return; }
+
+fetch('/login/import', {
+method: 'POST',
+headers: {'Content-Type': 'application/json'},
+body: JSON.stringify({cookies_json: json})
+}).then(r => r.json()).then(data => {
+if (data.success) {
+result.textContent = '✓ Imported' + (data.has_igneous ? ' (ExHentai ready)' : '');
+result.className = 'import-result success';
+setTimeout(() => location.reload(), 1000);
+} else {
+result.textContent = '✗ ' + (data.error || 'Failed');
+result.className = 'import-result error';
+}
+});
+}
+
+function doLogout() {
+fetch('/logout', {method: 'POST'}).then(() => location.reload());
+}
+{% endblock %}

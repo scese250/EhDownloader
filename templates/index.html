@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Home{% endblock %}
+
+{% block content %}
+<div class="home-container">
+    <div class="hero">
+        <h1>EhViewer <span class="text-accent">Windows Port</span></h1>
+        <p class="subtitle">Favorites Downloader</p>
+    </div>
+
+    <div class="card login-card">
+        <h2>Authentication</h2>
+
+        <div class="login-status" id="login-status">
+            {% if logged_in %}
+            <div class="status-row">
+                <span class="status-indicator online"></span>
+                <span>E-Hentai: <strong>Logged In</strong></span>
+            </div>
+            {% else %}
+            <div class="status-row">
+                <span class="status-indicator offline"></span>
+                <span>E-Hentai: <strong>Not Logged In</strong></span>
+            </div>
+            {% endif %}
+
+            {% if exh_access %}
+            <div class="status-row">
+                <span class="status-indicator online"></span>
+                <span>ExHentai: <strong>Accessible</strong></span>
+            </div>
+            {% else %}
+            <div class="status-row">
+                <span class="status-indicator offline"></span>
+                <span>ExHentai: <strong>No Access</strong></span>
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="cookie-import">
+            <label for="cookie-json">Paste cookies from <strong>Cookie Editor</strong> extension (JSON):</label>
+            <textarea id="cookie-json" rows="6"
+                placeholder='[{"domain":".exhentai.org","name":"igneous","value":"..."},...]'></textarea>
+            <div class="button-group">
+                <button class="btn btn-primary" onclick="importCookies()" id="btn-import">
+                    📥 Import Cookies
+                </button>
+                {% if logged_in %}
+                <button class="btn btn-danger" onclick="doLogout()">🚪 Logout</button>
+                {% endif %}
+            </div>
+            <span class="import-result" id="import-result"></span>
+        </div>
+    </div>
+
+    {% if logged_in %}
+    <div class="card site-card">
+        <h2>Site Selection</h2>
+        <div class="site-toggle">
+            <button class="btn {% if site == 0 %}btn-primary{% else %}btn-ghost{% endif %}" onclick="setSite(0)">
+                E-Hentai
+            </button>
+            <button class="btn {% if site == 1 %}btn-primary{% else %}btn-ghost{% endif %}" onclick="setSite(1)" {% if
+                not exh_access %}disabled title="No ExHentai access" {% endif %}>
+                ExHentai
+            </button>
+        </div>
+    </div>
+
+    <div class="card">
+        <a href="/favorites" class="btn btn-primary btn-large">
+            ⭐ Browse Favorites
+        </a>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+function importCookies() {
+const textarea = document.getElementById('cookie-json');
+const btn = document.getElementById('btn-import');
+const result = document.getElementById('import-result');
+const json = textarea.value.trim();
+
+if (!json) {
+result.textContent = '✗ Paste your Cookie Editor JSON first';
+result.className = 'import-result error';
+return;
+}
+
+btn.disabled = true;
+result.textContent = 'Importing...';
+result.className = 'import-result';
+
+fetch('/login/import', {
+method: 'POST',
+headers: {'Content-Type': 'application/json'},
+body: JSON.stringify({cookies_json: json})
+}).then(r => r.json()).then(data => {
+if (data.success) {
+result.textContent = '✓ Cookies imported' +
+(data.has_igneous ? ' (ExHentai ready)' : ' (no igneous)');
+result.className = 'import-result success';
+setTimeout(() => location.reload(), 1000);
+} else {
+result.textContent = '✗ ' + (data.error || 'Failed');
+result.className = 'import-result error';
+btn.disabled = false;
+}
+}).catch(err => {
+result.textContent = '✗ Error: ' + err;
+result.className = 'import-result error';
+btn.disabled = false;
+});
+}
+
+function doLogout() {
+fetch('/logout', {method: 'POST'}).then(() => location.reload());
+}
+
+function setSite(site) {
+fetch('/set_site', {
+method: 'POST',
+headers: {'Content-Type': 'application/json'},
+body: JSON.stringify({site: site})
+}).then(() => location.reload());
+}
+{% endblock %}
